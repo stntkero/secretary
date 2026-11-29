@@ -96,6 +96,7 @@ label.f span.l{display:block;font-size:13px;color:var(--muted);margin-bottom:4px
 .chip.on{background:var(--brand-2);border-color:var(--brand-2);color:#fff}
 .chip input{display:none}.chip:has(input:checked){background:var(--brand-2);border-color:var(--brand-2);color:#fff}
 .chips.sm .chip{padding:3px 9px;font-size:12px}
+@media (max-width:700px){#topicTabs{gap:5px}#topicTabs .chip{padding:5px 9px;font-size:12px}}
 .stat{display:grid;grid-template-columns:1fr auto auto;gap:4px 14px;font-size:14px}.stat .h{font-size:12px;color:var(--muted)}.stat b{font-size:16px}
 .modal{position:fixed;inset:0;background:rgba(10,15,25,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:14px}
 .modal .box{background:var(--card);border-radius:16px;width:100%;max-width:680px;max-height:92vh;overflow:auto;padding:20px 22px}
@@ -305,7 +306,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand);b
 'use strict';
 /* ========= 常數 ========= */
 const APP_NAME='業務秘書';
-const APP_VERSION='3.19';
+const APP_VERSION='3.20';
 const SITE_TOPIC_URL='https://stntkero.github.io/secretary/topic.md'; // 電腦排程每天把今日話題發布到這裡，手機直接讀
 const ALLOW_URL=(location.hostname==='127.0.0.1'||location.hostname==='localhost')?new URL('開通名單.txt',location.href).href:'https://stntkero.github.io/secretary/allow.txt'; // 開通名單：一行一個 Gmail；沒有這個檔就不限制
 let ALLOW={ok:true,status:'none',emails:[],contact:'',owner:''},allowLast=0;
@@ -1444,15 +1445,43 @@ function mdHtml(src){
   }
   flush();return out;
 }
+// ---- 今日話題：依「## 」標題切成幾段，用按鈕切換，一次只看一段（不用一直往下拉）----
+function topicSections(src){ // 切不出兩段以上就回傳 null，照舊整份顯示
+  const lines=String(src||'').replace(/\r/g,'').split('\n');
+  if(lines.length&&/^\d{4}-\d{2}-\d{2}\s*$/.test(lines[0]))lines.shift(); // 第一行只有日期就不顯示（和 mdHtml 一致）
+  const secs=[],head=[];let cur=null;
+  for(const l of lines){const m=l.match(/^##\s+(.*\S)\s*$/);
+    if(m){cur={title:m[1].replace(/\s+#+$/,'').replace(/\*\*/g,'').trim()||'（無標題）',body:[]};secs.push(cur)}else (cur?cur.body:head).push(l)}
+  if(secs.length<2||lines.filter(l=>/^#\s/.test(l)).length>1)return null; // 「# 」大標題超過一個（每個主題都用大標題的貼上內容）：不切，整份顯示，免得主題標題不見
+  const isDate=l=>/^[\s*＊\uFEFF]*(日期[：:]\s*)?20\d{2}\s?[\/\-.年]\s?\d{1,2}\s?[\/\-.月]\s?\d{1,2}\s?日?\s*[（(]?(星期|週|周)?[一二三四五六日天]?[）)]?[\s*＊]*$/.test(l);
+  if(head.some(l=>l.trim()&&!/^#\s/.test(l)&&!isDate(l)))secs.unshift({title:'開頭',head:true,body:head.filter(l=>!/^#\s/.test(l))}); // 第一個標題前面如果有內容（大標題、單獨一行日期不算），放成「開頭」一段，不讓它不見
+  return secs;
+}
+function topicLabel(title){ // 按鈕上的短標題：「主題二｜生活熱門：黑五購物創高，AI比價也要…」→「主題二｜黑五購物創高」
+  const cut=(x,n)=>{const a=[...x];return a.length>n?a.slice(0,n).join('')+'…':x};
+  const i=title.search(/[｜|]/);if(i<0)return cut(title,12);
+  const pre=title.slice(0,i).trim();let rest=title.slice(i+1).trim();
+  const c=rest.search(/[：:]/);if(c>=0&&c<=8&&rest.length>c+1&&!(/\d/.test(rest[c-1]||'')&&/\d/.test(rest[c+1]||'')))rest=rest.slice(c+1).trim(); // 去掉「生活熱門：」這種分類（08:30 這種時間不算）
+  rest=rest.split(/[，。；;？?！!]|,(?!\d)/)[0].trim(); // 千分位的逗號（3,310 點）不切
+  return rest?`${cut(pre,6)}｜${cut(rest,12)}`:cut(pre||title,12);
+}
+function topicText(){const t=today(),tp=(S&&S.settings.topics)||{};if(tp[t])return tp[t];const ks=Object.keys(tp).filter(k=>tp[k]).sort();return ks.length?tp[ks[ks.length-1]]:''} // 今天的；還沒有就用最近一天的
+function topicSecHtml(secs,i){
+  const x=secs[i],nav=(j,txt)=>(j>=0&&j<secs.length)?`<button type="button" class="btn s" style="white-space:normal;text-align:left" data-act="topicSec" data-i="${j}" title="${esc(secs[j].title)}">${txt}</button>`:'<span></span>';
+  return mdHtml(`## ${x.title}\n${x.body.join('\n')}`)+`<div class="row sb" style="margin:14px 0 4px;gap:8px">${nav(i-1,'← 上一段')}${nav(i+1,i+1<secs.length?`下一段：${esc(topicLabel(secs[i+1].title))} →`:'')}</div>`;
+}
 function topicCard(){
   const t=today(),tp=S.settings.topics||{};let txt=tp[t]||'',label='';
   if(!txt){const ks=Object.keys(tp).filter(k=>tp[k]).sort();if(ks.length){txt=tp[ks[ks.length-1]];label=`<span class="badge warn">顯示 ${fmtDate(ks[ks.length-1])} 的話題，今天的還沒產生</span>`}}
   const q=encodeURIComponent(topicPrompt());const urls=topicUrls();const auto=!!(TH||urls.length);
   if(!txt&&!auto&&!S.settings.topicShow)return ''; // 可選功能：沒有內容、沒有自動來源、也沒打開手動模式就不顯示
+  const secs=txt?topicSections(txt):null;
+  if(secs){const key=txt.length+':'+txt.slice(0,60);if(ui.topicKey!==key||!(ui.topicSec>=0&&ui.topicSec<secs.length)){ui.topicKey=key;let d=secs.findIndex(x=>/^[^\p{L}\p{N}]*主題/u.test(x.title));if(d<0)d=secs[0].head?1:0;ui.topicSec=d}} // 換了一份話題就回到第一個「主題」；同一份則記住上次看到哪一段
   const src=auto?`<div class="small muted" style="margin-bottom:6px">來源：${[urls.includes(SITE_TOPIC_URL)?'網站':'',TH?`檔案「${esc(TH.name)}」`:'',urls.some(u=>u!==SITE_TOPIC_URL)?'其他網址':''].filter(Boolean).join('、')}${S.settings.topicLastAt?` ・ 上次讀入 ${new Date(S.settings.topicLastAt).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}`:''} <button class="btn s ghost" data-act="refreshTopic">重新讀取</button>${TH&&!topicPermOK?`<button class="btn s p" data-act="refreshTopic">允許讀取話題檔</button>`:''}</div>`:'';
   return `<div class="card"><h3>今日話題 <span class="small muted" style="font-weight:400">${fmtDate(t,true)}</span></h3>
   ${src}${label?`<div style="margin-bottom:6px">${label}</div>`:''}
-  ${txt?`<div class="md" style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 14px 10px" id="topicView">${mdHtml(txt)}</div>
+  ${secs?`<div class="chips" id="topicTabs" style="margin-bottom:8px">${secs.map((x,i)=>`<button type="button" class="chip ${i===ui.topicSec?'on':''}" data-act="topicSec" data-i="${i}" title="${esc(x.title)}">${esc(topicLabel(x.title))}</button>`).join('')}</div>`:''}
+  ${txt?`<div class="md" style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 14px 10px" id="topicView">${secs?topicSecHtml(secs,ui.topicSec):mdHtml(txt)}</div>
   <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">手動編輯 / 自己產生</summary>`:''}
   <div class="row" style="margin:8px 0"><a class="btn s p" data-act="ext" target="_blank" rel="noopener" href="https://claude.ai/new?q=${q}">用 Claude 產生今日破冰時事</a><a class="btn s" data-act="ext" target="_blank" rel="noopener" href="https://chatgpt.com/?q=${q}">用 ChatGPT 產生</a><button class="btn s" data-act="copyPrompt">複製提示詞</button></div>
   <textarea data-act="topicText" placeholder="${auto?'自動來源會讀進來；也可以在這裡手動貼上或修改。':'按上面的按鈕產生三則話題後貼回這裡（會跟著同步）；或在「設定 → 今日話題 → 進階」重新打開網站來源。'}" style="min-height:64px">${esc(txt)}</textarea>
@@ -2139,6 +2168,12 @@ document.addEventListener('click',async e=>{
     case 'toggleTopicSite':setSettings({topicSiteOff:!el.checked});toast(el.checked?'會讀取網站上的今日話題':'不再讀取網站上的今日話題');if(el.checked)refreshTopic(true);break;
     case 'unlinkTopicFile':unlinkTopicFile();break;
     case 'refreshTopic':refreshTopic(true);break;
+    case 'topicSec':{const txt=topicText(),secs=topicSections(txt),i=+el.dataset.i,box=$('#topicView'),tabs=$('#topicTabs');
+      if(!secs||ui.topicKey!==txt.length+':'+txt.slice(0,60)){render();break} // 話題內容換過了（例如剛在下面手動改過）：按鈕是舊的，整張卡重畫
+      if(!box||!(i>=0&&i<secs.length))break; // 平常只換話題框裡的內容，不整頁重畫，頁面不會跳
+      ui.topicSec=i;box.innerHTML=topicSecHtml(secs,i);box.scrollTop=0;
+      if(tabs){tabs.querySelectorAll('.chip').forEach((b,j)=>b.classList.toggle('on',j===i));if(tabs.getBoundingClientRect().top<0)tabs.scrollIntoView({block:'nearest'})} // 從最下面按「下一段」時，把按鈕列帶回畫面裡
+      break}
     case 'resetTopicPrompt':if(confirm('還原成預設的提示詞？你修改過的內容會被覆蓋。')){setSettings({topicPrompt:''});render();toast('已還原')}break;
     case 'exportLogsCsv':exportLogsCsv();break;
     case 'exportPoliciesCsv':exportPoliciesCsv();break;
