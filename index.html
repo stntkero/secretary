@@ -26,6 +26,7 @@
 @media (prefers-color-scheme:dark){:root[data-theme="wire"]:not([data-dark="0"]){--brand:#f0f0f0;--brand-2:#f0f0f0}}
 :root[data-theme="wire"][data-dark="1"]{--brand:#f0f0f0;--brand-2:#f0f0f0}
 *{box-sizing:border-box}
+html,body{overscroll-behavior:none}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",Roboto,sans-serif}
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--brand-2);text-decoration:none}
@@ -101,6 +102,13 @@ label.f span.l{display:block;font-size:13px;color:var(--muted);margin-bottom:4px
 .modal{position:fixed;inset:0;background:rgba(10,15,25,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:14px}
 .modal .box{background:var(--card);border-radius:16px;width:100%;max-width:680px;max-height:92vh;overflow:auto;padding:20px 22px}
 .modal h3{margin-bottom:14px}
+.modal .box{overscroll-behavior:contain}
+.ask{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:80;padding:18px}
+.ask .box{background:var(--card);border:1px solid var(--line);border-radius:14px;width:100%;max-width:420px;padding:18px 20px}
+.ask .box p{margin:0 0 14px;white-space:pre-line}
+.ask .row{justify-content:flex-end;gap:10px}
+.btn[hidden]{display:none}
+.timehint{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 0;min-height:26px}
 .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:8px;position:sticky;bottom:-20px;background:var(--card);padding:12px 0 2px}
 .toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#222c3a;color:#fff;padding:10px 16px;border-radius:10px;z-index:99;font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:90vw}
 .two{display:grid;grid-template-columns:380px 1fr;gap:16px;align-items:start}
@@ -306,7 +314,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand);b
 'use strict';
 /* ========= 常數 ========= */
 const APP_NAME='業務秘書';
-const APP_VERSION='3.20';
+const APP_VERSION='3.21';
 const SITE_TOPIC_URL='https://stntkero.github.io/secretary/topic.md'; // 電腦排程每天把今日話題發布到這裡，手機直接讀
 const ALLOW_URL=(location.hostname==='127.0.0.1'||location.hostname==='localhost')?new URL('開通名單.txt',location.href).href:'https://stntkero.github.io/secretary/allow.txt'; // 開通名單：一行一個 Gmail；沒有這個檔就不限制
 let ALLOW={ok:true,status:'none',emails:[],contact:'',owner:''},allowLast=0;
@@ -341,6 +349,7 @@ async function allowGate(){ // 開啟時：最近 24 小時確認過就先進去
 }
 function allowRecheck(){if(MODE!=='google'||Date.now()-allowLast<3600e3)return;allowCheck().then(ok=>{if(!ok)renderBlocked()})}
 function renderBlocked(){
+  if(askDone)askDone('');
   const a=GACCT||{},err=ALLOW.status==='error';
   screen(`<h1>🛡 ${APP_NAME}</h1><h2>${err?'無法確認開通狀態':'這個帳號尚未開通'}</h2>
   <p class="muted">${esc(a.email||'')}</p>
@@ -488,10 +497,10 @@ const ITER=200000;
 async function deriveKey(pass,salt,iter){const km=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter||ITER,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 let keyCache={pass:null,salt:null,key:null};
 async function encryptObj(obj,pass){
-  if(keyCache.pass!==pass){const salt=crypto.getRandomValues(new Uint8Array(16));keyCache={pass,salt,key:await deriveKey(pass,salt)}}
+  let kc=keyCache;if(kc.pass!==pass){const salt=crypto.getRandomValues(new Uint8Array(16));kc={pass,salt,key:await deriveKey(pass,salt)};keyCache=kc}
   const iv=crypto.getRandomValues(new Uint8Array(12));
-  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},keyCache.key,enc.encode(JSON.stringify(obj)));
-  return {app:'sales-secretary',v:1,iter:ITER,salt:b64(keyCache.salt),iv:b64(iv),data:b64(ct),savedAt:Date.now()};
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},kc.key,enc.encode(JSON.stringify(obj)));
+  return {app:'sales-secretary',v:1,iter:ITER,salt:b64(kc.salt),iv:b64(iv),data:b64(ct),savedAt:Date.now()};
 }
 async function decryptObj(pkg,pass){
   if(!pkg||pkg.app!=='sales-secretary')throw new Error('不是本系統的同步檔');
@@ -669,10 +678,13 @@ function authUrl(interactive,state){
 }
 function silentRefresh(interactive){ // interactive=true 表示使用者按了按鈕，允許 Google 顯示選帳號畫面
   if(MODE!=='google'||!WEB_ORIGIN||!clientId()||!navigator.onLine)return false;
-  if(!interactive){const f=+localStorage.getItem('ss.silentFail')||0;if(Date.now()-f<10*60*1000)return false;if(document.querySelector('.modal'))return false}
+  if(!interactive){const f=+localStorage.getItem('ss.silentFail')||0;if(Date.now()-f<10*60*1000)return false;if(document.querySelector('.modal,.ask'))return false}
+  if(navAway)return true; // 已經在轉向途中
   const state=Math.random().toString(36).slice(2)+Date.now().toString(36);
   try{sessionStorage.setItem('ss.authState',JSON.stringify({s:state,i:!!interactive,t:Date.now()}))}catch{return false}
-  location.replace(authUrl(interactive,state));return true;
+  const go=()=>{if(navAway!==go)return;navAway=null;backArmed=false;location.replace(authUrl(interactive,state))};
+  navAway=go;if(backArmed){setTimeout(go,600);history.back()}else go(); // 先退掉返回用的那一格再轉走，不然每續期一次，瀏覽紀錄就多留一頁舊的程式
+  return true;
 }
 function consumeAuthHash(){ // 開啟時先看網址 # 後面是不是 Google 轉回來的結果
   const h=location.hash||'';if(!/(^|[#&])(access_token|error)=/.test(h))return;
@@ -752,7 +764,7 @@ async function googleSignIn(){
   if(ok)toast(`已登入 ${GACCT.email}，資料會自動同步`);
 }
 async function wipeDevice(){
-  try{await kvDel('blob');await kvDel('handle');await kvDel('topicHandle')}catch{}await attWipe();
+  try{await kvDel('blob');await kvDel('handle');await kvDel('topicHandle');await kvDel('draft')}catch{}await attWipe();
   for(const k of ['ss.pass','ss.devkey','ss.gacct','ss.gtok','ss.mode','ss.cloudMod','ss.cloudDirty','ss.pinHash','ss.lastSync','ss.autoAuth','ss.silentFail','ss.authJust','ss.allow'])try{localStorage.removeItem(k)}catch{}
   location.reload();
 }
@@ -864,6 +876,8 @@ function eventToTask(ev,t){
   if(t&&!t.place&&ev.location&&ev.location===taskPlace(t)){}else o.place=(ev.location||'').trim(); // 日曆改了地點就帶回來；原本就是客戶地址則維持不填 // 在 Google 日曆改成紅 / 黃 / 綠也會同步回來
   return o;
 }
+const gcalPatchBody=ev=>JSON.stringify(Object.assign({},ev,{start:Object.assign({date:null,dateTime:null,timeZone:null},ev.start),end:Object.assign({date:null,dateTime:null,timeZone:null},ev.end)})); // 修改既有事件用：全天 ⇄ 有時間互換時，舊欄位要寫成 null 才會真的換過去
+const taskTimed=t=>!!(t.time&&HHMM.test(t.time));
 async function gcalSync(opts={}){
   if(MODE!=='google'||!gcalOn()||gcalBusy)return false;
   if(Date.now()-lastCloudOk>10*60*1000){ // 先確定本機資料和雲端一致，再碰日曆；不然一台裝置會憑舊資料去刪另一台剛改好的事件
@@ -932,6 +946,11 @@ async function gcalSync(opts={}){
         if(o&&o.endDate&&o.date===t.date&&(o.time||'')===(t.time||'')){t.endDate=o.endDate;if(o.time)t.endTime=o.endTime;t.updatedAt=Date.now();t.gcalSynced=t.updatedAt;pulled++}
       }
       let rebuilt=0;for(const t of Object.values(S.tasks)){if(t.deleted||!t.date||t.date<oldCut||!t.gcalId)continue;if(!liveIds.has(t.gcalId)){t.gcalId=null;t.gcalSynced=0;rebuilt++}}
+      for(const t of Object.values(S.tasks)){ // 程式裡有填時間、日曆上卻還是全天（或反過來）的：以程式為準重新推一次
+        if(t.deleted||!t.date||!t.gcalId||(t.updatedAt||0)>(t.gcalSynced||0))continue;const e=liveEv[t.gcalId];
+        if(!e||!e.start||(Date.parse(e.updated||'')||0)>(t.gcalUpdated||0))continue; // 事件剛在日曆被改過：交給下一次正常的收取
+        if(!!e.start.date===taskTimed(t))t.gcalSynced=0;
+      }
       try{localStorage.setItem('ss.gcalVerifyAt',String(Date.now()))}catch{}
       if(rebuilt)toast(`有 ${rebuilt} 筆行程在日曆上不見了，重新建立`);
     }
@@ -941,13 +960,13 @@ async function gcalSync(opts={}){
       try{
         if(t.deleted){if(t.gcalId){try{await gfetch(`${base}/${encodeURIComponent(t.gcalId)}`,{method:'DELETE'})}catch(e){if(!/404|410/.test(e.message))throw e}}t.gcalSynced=t.updatedAt;pushed++;continue}
         if(!t.date||(!t.gcalId&&taskLast(t)<oldCut)){t.gcalSynced=t.updatedAt;continue}
-        const body=JSON.stringify(taskToEvent(t));let r=null;
+        const evb=taskToEvent(t),body=JSON.stringify(evb);let r=null;
         if(!t.gcalId){ // 先查日曆有沒有這筆行程建過的事件（上次同步到一半斷線時會這樣），有就沿用，不再多建一個
           try{const f=await (await gfetch(`${base}?${new URLSearchParams({privateExtendedProperty:'ssId='+t.id,maxResults:'10'})}`)).json();
             const live=(f.items||[]).filter(x=>x.status!=='cancelled').sort((x,y)=>(x.created||'').localeCompare(y.created||'')||x.id.localeCompare(y.id));if(live.length){t.gcalId=live[0].id;for(const x of live.slice(1))await delEv(x.id)}}
           catch(e){if(e.message==='NOAUTH')throw e}
         }
-        if(t.gcalId){try{r=await gfetch(`${base}/${encodeURIComponent(t.gcalId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body})}catch(e){if(/404|410/.test(e.message))t.gcalId=null;else throw e}}
+        if(t.gcalId){try{r=await gfetch(`${base}/${encodeURIComponent(t.gcalId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:gcalPatchBody(evb)})}catch(e){if(/404|410/.test(e.message))t.gcalId=null;else throw e}}
         if(!t.gcalId)r=await gfetch(base,{method:'POST',headers:{'Content-Type':'application/json'},body});
         const ev=await r.json();t.gcalId=ev.id;t.gcalUpdated=Date.parse(ev.updated||'')||Date.now();t.gcalSynced=t.updatedAt;pushed++;
       }catch(e){if(e.message==='NOAUTH')throw e;failed++;lastErr=e.message;console.warn('gcal push failed',t.id,e)} // 單筆失敗不影響其他行程，下次再試
@@ -1061,7 +1080,7 @@ function render(){
     <aside class="side"><div class="logo">🛡 ${APP_NAME}</div><nav>${navHtml}</nav><div class="foot">${esc(S.settings.owner||'')}<br>${MODE==='google'?'資料存在你的 Google 雲端硬碟，自動同步':'資料只存在這台裝置與你的加密同步檔'}</div></aside>
     <main>${body}</main>
     <nav class="tabbar">${navHtml}</nav>
-    <button class="fab" data-act="quickAdd" title="新增">＋</button>
+    <button class="fab" data-act="quickAdd" title="${ui.view==='clients'?(ui.clientId?'新增接觸紀錄':'新增客戶'):ui.view==='lists'?'新增':'新增行程 / 待辦'}">＋</button>
   </div>`;
   const sb=$('#searchBox');if(sb&&ui.focusSearch){sb.focus();sb.setSelectionRange(sb.value.length,sb.value.length);ui.focusSearch=false}
   if(ui.view==='clients'&&ui.clientId&&ui.tab==='files')attHydrate();
@@ -1632,18 +1651,111 @@ function addSelToListModal(){
 }
 
 /* ========= 表單 ========= */
-function modal(title,inner,onSubmit,extraButtons){
+// ---- 表單保護：內容還沒儲存時，返回手勢、點到視窗外、Esc、取消都會先問；填到一半會自動留底（加密存在這台裝置），程式被關掉也接得回來 ----
+let mInit=null,mDraft=null,draftTimer=null;
+const formEntries=f=>[...new FormData(f).entries()].filter(([,v])=>typeof v==='string');
+function formSnap(){const f=$('#mform');return f?JSON.stringify([formEntries(f),[...f.querySelectorAll('input[type=checkbox]:not([name])')].filter(c=>c.checked).map(c=>c.value)]):''}
+const modalDirty=()=>mInit!==null&&!!$('#mform')&&formSnap()!==mInit;
+function ask(msg,yes,no){ // 回傳 'yes' / 'no'；按返回或 Esc 關掉則回傳 ''
+  if(askDone)askDone('');
+  return new Promise(res=>{const m=document.createElement('div');m.className='ask';m.id='ask';
+    m.innerHTML=`<div class="box"><p></p><div class="row"><button type="button" class="btn" data-k="no"></button><button type="button" class="btn p" data-k="yes"></button></div></div>`;
+    m.querySelector('p').textContent=msg;m.querySelector('[data-k=no]').textContent=no;m.querySelector('[data-k=yes]').textContent=yes;
+    askDone=v=>{askDone=null;m.remove();res(v)};
+    m.addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(b&&askDone)askDone(b.dataset.k)});
+    document.body.appendChild(m);if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  });
+}
+let askDone=null;
+async function requestClose(){ // 想關掉表單：有沒儲存的內容就先問
+  if($('#ask')){if(askDone)askDone('');return}
+  if(!modalDirty()){closeModal();return}
+  if(await ask('你填的內容還沒儲存。','繼續填寫','不儲存，關閉')==='no')closeModal();
+}
+function queueDraft(){if(!mDraft)return;clearTimeout(draftTimer);draftTimer=setTimeout(saveDraft,500)}
+async function saveDraft(){ // 把填到一半的內容加密存在這台裝置（不會同步出去）
+  clearTimeout(draftTimer);draftTimer=null;const d=mDraft,f=$('#mform');if(!d||!f||!S||!PASS)return;
+  try{
+    if(!modalDirty()){if(d.saved){d.saved=false;await kvDel(d.key)}return}
+    const pkg=await encryptObj({kind:d.kind,id:d.id||'',clientId:d.clientId||'',at:Date.now(),entries:formEntries(f),base:JSON.parse(mInit)[0]},PASS);
+    if(mDraft!==d)return; // 存到一半表單已經關掉（儲存完成或放棄）
+    d.saved=true;await kvSet(d.key,pkg);
+  }catch(e){console.warn('草稿',e)}
+}
+function fillForm(f,entries,base){ // 把留底的內容放回表單。base＝那張表單剛打開時的樣子：有給的話，當時沒動過的欄位不放回（保留現在的新資料）
+  const by={},at={},grp=n=>/^(fam|rd)_/.test(n)?n.slice(0,3):({endTime:'time',endDate:'date'})[n]||n,pick=(l,n)=>JSON.stringify(l.filter(([k])=>grp(k)===grp(n))),same=n=>!!base&&pick(entries,n)===pick(base,n);for(const [k,v] of entries)(by[k]=by[k]||[]).push(v);
+  for(const [nm,box,row] of [['fam_rel[]','#famRows',famRow],['rd_name[]','#riderRows',riderRow]]){ // 家庭成員、附約是可以增減的列，先補到一樣多列
+    const b=f.querySelector(box);if(!b||same(nm))continue;const want=(by[nm]||[]).length;
+    while(b.children.length<want)b.insertAdjacentHTML('beforeend',row());
+    while(b.children.length>want)b.lastElementChild.remove();
+  }
+  for(const el of f.elements){const n=el.name;if(!n||same(n))continue;
+    if(el.type==='checkbox'||el.type==='radio'){const on=(by[n]||[]).includes(el.value);if(!base||on!==base.some(([k,v])=>k===n&&v===el.value))el.checked=on;continue}
+    const i=at[n]=(at[n]===undefined?0:at[n]+1);if(by[n]&&i<by[n].length){el.value=by[n][i];if(el.dataset.prev!==undefined)el.dataset.prev=el.value}
+  }
+  if(f.elements.endTime)timeHint(f);
+}
+async function offerDraft(){ // 開啟程式時：上次有填到一半沒儲存的，一筆一筆問要不要接著填（每張表單各自留底，不會互相蓋掉）
+  let keys=[];try{keys=(await kvKeys()).filter(k=>typeof k==='string'&&/^draft(:|$)/.test(k))}catch{}
+  for(const k of keys)if(!(await offerOne(k)))return;
+}
+async function offerOne(key){ // 回傳 true＝這一筆處理完了，可以問下一筆
+  let d=null;try{const pkg=await kvGet(key);if(!pkg)return true;d=await decryptObj(pkg,PASS)}catch(e){try{await kvDel(key)}catch{}return true}
+  const drop=()=>kvDel(key).catch(()=>{});
+  if(!d||!Array.isArray(d.entries)||Date.now()-(d.at||0)>7*864e5){await drop();return true}
+  if($('#modal')||$('#ask')||!$('.shell'))return;
+  const v=k=>((d.entries.find(x=>x[0]===k)||[])[1]||'').trim(),cl=d.clientId&&S.clients[d.clientId],cn=cl&&!cl.deleted?cl.name:'';
+  const what={task:['行程',v('title')],client:['客戶資料',v('name')],log:['接觸紀錄',cn],policy:['保單',[cn,v('product')].filter(Boolean).join(' ')]}[d.kind];
+  if(!what||((d.kind==='log'||d.kind==='policy')&&!cn)){await drop();return true} // 那位客戶已經刪除，接不回去
+  const a=await ask(`上次有一筆${what[0]}${what[1]?`「${what[1].slice(0,30)}」`:''}填到一半，還沒儲存（${new Date(d.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}）。要接著填嗎？`,'接著填','丟掉');
+  if(a==='no'){await drop();return true}
+  if(a!=='yes'||$('#modal')||!$('.shell'))return; // 先不管它：留著，下次開啟再問
+  if((d.kind==='log'||d.kind==='policy')&&(S.clients[d.clientId]||{deleted:1}).deleted){toast('這位客戶已經刪除，沒辦法接著填');await drop();return} // 等回答的時候同步進來的
+  const cur=col=>{const x=d.id&&S[col][d.id];return x&&!x.deleted?x:null};
+  if(d.kind==='task')taskForm(cur('tasks'),cn?d.clientId:'');else if(d.kind==='client')clientForm(cur('clients'));
+  else if(d.kind==='log')logForm(d.clientId,cur('logs'));else policyForm(d.clientId,cur('policies'));
+  const f=$('#mform');if(!f)return;
+  if(mInit===null)mInit=formSnap(); // 以「還沒放回草稿」的樣子當基準，放回之後就算有未儲存的內容
+  // 編輯既有的：只放回真的改過的欄位；新增的：全部放回（接觸紀錄裡的客戶特徵是客戶的資料，也只放回改過的）
+  const old=cur({task:'tasks',client:'clients',log:'logs',policy:'policies'}[d.kind]);
+  fillForm(f,d.entries,!d.base?null:old?d.base:d.kind==='log'?d.base.filter(([k])=>k.startsWith('traits')):null);if(mDraft){mDraft.key=key;mDraft.saved=true}queueDraft();
+}
+// 返回手勢 / 返回鍵：先關視窗，再回上一層，最後在今日頁要再返回一次才會離開。做法是在瀏覽紀錄上多墊一格，返回時只會退掉那一格
+let backArmed=false,navAway=null;try{backArmed=!!(history.state&&history.state.ss)}catch{}
+function armBack(){if(navAway||backArmed||!S||!$('.shell'))return;try{history.pushState({ss:1},'');backArmed=true}catch{}}
+function goBack(){ // 有東西可以退就退並回傳 true
+  if($('#ask')||$('#modal')){requestClose();return true}
+  if(!S||!$('.shell'))return false;
+  if(ui.view==='clients'&&ui.clientId){ui.clientId=null;ui.showId=null}
+  else if(ui.view==='clients'&&ui.select){ui.select=false;ui.selected=new Set()}
+  else if(ui.view==='lists'&&ui.listId)ui.listId=null;
+  else if(ui.view!=='today')ui.view='today';
+  else{toast('再返回一次就會離開程式');return false}
+  render();window.scrollTo(0,0);return true;
+}
+window.addEventListener('popstate',e=>{if(navAway){navAway();return}if(e.state&&e.state.ss){backArmed=true;return}backArmed=false;if(goBack())armBack()});
+for(const ev of ['pointerup','keydown'])document.addEventListener(ev,armBack,true); // 要在使用者有動作時墊，瀏覽器才會算數
+window.addEventListener('beforeunload',e=>{if(modalDirty()){saveDraft();e.preventDefault();e.returnValue=''}});
+window.addEventListener('pagehide',()=>{if(mDraft)saveDraft()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&mDraft)saveDraft()});
+function modal(title,inner,onSubmit,extraButtons,draft){
   closeModal();
   const m=document.createElement('div');m.className='modal';m.id='modal';
   m.innerHTML=`<div class="box"><h3>${title}</h3><form id="mform">${inner}<div class="actions">${extraButtons||''}<button type="button" class="btn" data-act="closeModal">取消</button><button class="btn p">儲存</button></div></form></div>`;
   document.body.appendChild(m);
   let downOnBackdrop=false;m.addEventListener('pointerdown',e=>{downOnBackdrop=e.target===m});
-  m.addEventListener('click',e=>{if(e.target===m&&downOnBackdrop)closeModal();downOnBackdrop=false});
+  m.addEventListener('click',e=>{if(e.target===m&&downOnBackdrop)requestClose();downOnBackdrop=false});
+  mDraft=draft?Object.assign({saved:false,key:'draft:'+uid()},draft):null;for(const ev of ['input','change','click'])m.addEventListener(ev,queueDraft);
+  setTimeout(()=>{if(mInit===null&&$('#modal')===m)mInit=formSnap()},0); // 表單剛打開的樣子，用來判斷有沒有改過
   m.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'&&!['submit','button','checkbox','radio'].includes(e.target.type)){e.preventDefault();if(e.target.name==='place'){const b=document.getElementById('placeSugg');if(b)b.hidden=true}}}); // 輸入法確認選字的 Enter 不會變成送出
   m.querySelector('#mform').addEventListener('submit',e=>{e.preventDefault();const fd=new FormData(e.target);const o={};for(const [k,v] of fd.entries()){if(k.endsWith('[]')){(o[k]=o[k]||[]).push(v)}else o[k]=v.trim?v.trim():v}onSubmit(o,e.target);});
   const first=m.querySelector('input:not([type=hidden]),select,textarea');if(first&&window.innerWidth>760)first.focus();
 }
-function closeModal(){const m=$('#modal');if(m)m.remove()}
+function closeModal(){ // 直接關掉（儲存完成、確定放棄）：這張表單的留底一起清掉
+  const m=$('#modal');if(m)m.remove();mInit=null;clearTimeout(draftTimer);draftTimer=null;
+  if(mDraft){const d=mDraft;mDraft=null;if(d.saved)kvDel(d.key).catch(()=>{})}
+  if(askDone)askDone(''); // 表單已經關了，還開著的「還沒儲存」問題一起收掉
+}
 const opt=(arr,sel)=>arr.map(s=>`<option ${s===sel?'selected':''}>${s}</option>`).join('');
 const famRow=(f={})=>`<div class="rep"><input type="hidden" name="fam_cid[]" value="${esc(f.clientId||'')}"><select name="fam_rel[]">${opt(RELATIONS,f.relation||'配偶')}</select><input type="text" name="fam_name[]" placeholder="姓名" value="${esc(f.name||'')}"><input type="date" name="fam_bday[]" value="${esc(f.birthday||'')}"><input type="text" name="fam_note[]" placeholder="備註（學校、職業…）" value="${esc(f.note||'')}"><button type="button" class="btn s del" data-act="removeRow">✕</button></div>`;
 
@@ -1688,7 +1800,7 @@ function clientForm(c){
     }
     const thanked=obj.salesStage==='成交'&&c.salesStage!=='成交'&&thankReferrer(obj);
     put('clients',obj);closeModal();ui.view='clients';ui.clientId=obj.id;render();toast((c.id?'已更新':'已新增客戶')+(thanked?'，已排一筆感謝介紹人的待辦':''));
-  });
+  },'',{kind:'client',id:c.id||''});
 }
 function logForm(clientId,l){
   l=l||{};const c=C(clientId);
@@ -1709,7 +1821,7 @@ function logForm(clientId,l){
     put('logs',obj);
     if(o.nextStep&&o.nextDate&&!(l.nextStep===o.nextStep&&l.nextDate===o.nextDate)){put('tasks',{id:uid(),clientId,title:o.nextStep,date:o.nextDate,type:'待辦',done:false,note:'來自接觸紀錄'})}
     closeModal();ui.tab='logs';render();toast('已儲存紀錄');
-  },l.id?`<button type="button" class="btn d" data-act="delLog" data-id="${l.id}">刪除</button>`:'');
+  },l.id?`<button type="button" class="btn d" data-act="delLog" data-id="${l.id}">刪除</button>`:'',{kind:'log',id:l.id||'',clientId});
 }
 // ---- 客戶附件：檔案說明（檔名、大小、金鑰）跟著主資料同步；檔案內容加密後另外存在這台裝置，Google 模式再上傳到雲端硬碟 ----
 const ATT_MAX=10*1024*1024,ATT_EDGE=2000;
@@ -1800,7 +1912,7 @@ async function attSync(){ // 把還沒上傳的附件傳到雲端硬碟、把已
 async function attCleanup(){ // 清掉已刪除附件留在這台裝置的內容
   try{for(const k of await kvKeys()){if(typeof k!=='string'||!k.startsWith('att:'))continue;const f=S&&S.files[k.slice(4)];if(!f||f.deleted){await kvDel(k);attThumbs.delete(k.slice(4))}}}catch(e){console.warn(e)}
 }
-async function attWipe(){try{for(const k of await kvKeys())if(typeof k==='string'&&k.startsWith('att:'))await kvDel(k)}catch{}}
+async function attWipe(){try{for(const k of await kvKeys())if(typeof k==='string'&&/^(att|draft):/.test(k))await kvDel(k)}catch{}}
 async function removeFile(id){const f=S.files[id];if(!f||f.deleted)return;del('files',id);attThumbs.delete(id);try{await kvDel('att:'+id)}catch{}}
 function filesView(c){
   const fs=clientFiles(c.id),total=fs.reduce((a,f)=>a+(f.size||0),0),g=MODE==='google';
@@ -1997,7 +2109,7 @@ function policyForm(clientId,p){
     const riders=(o['rd_name[]']||[]).map((n,i)=>({name:n,amount:(o['rd_amount[]']||[])[i]||'',premium:(o['rd_prem[]']||[])[i]||'',note:(o['rd_note[]']||[])[i]||'',cat:(o['rd_cat[]']||[])[i]||''})).filter(r=>r.name);
     put('policies',Object.assign({},p,{id:p.id||uid(),clientId,company:o.company,product:o.product,type:o.type,cat:o.cat||'',policyNo:o.policyNo,holder:o.holder,insured:o.insured,date:o.date,payMode:o.payMode,premium:o.premium,years:o.years,amount:o.amount,status:o.status,note:o.note,riders,channel:o.channel,agentName:o.agentName,agentRelation:o.agentRelation,purposes:o['purposes[]']||[],purposeNote:o.purposeNote}));
     closeModal();if(ui.tab!=='gap')ui.tab='policies';render();toast('已儲存保單');
-  },p.id?`<button type="button" class="btn d" data-act="delPolicy" data-id="${p.id}">刪除</button>`:'');
+  },p.id?`<button type="button" class="btn d" data-act="delPolicy" data-id="${p.id}">刪除</button>`:'',{kind:'policy',id:p.id||'',clientId});
 }
 function famToClient(cid,i){
   const c=C(cid);const f=(c.family||[])[i];if(!f)return;
@@ -2048,16 +2160,42 @@ document.addEventListener('input',e=>{if(e.target.dataset&&e.target.dataset.act=
 let placeSkipFocus=false;document.addEventListener('focusin',e=>{if(e.target.dataset&&e.target.dataset.act==='placeInput'){if(placeSkipFocus){placeSkipFocus=false;return}renderPlaceSugg(e.target)}});
 // 用 pointerdown 而不是 click 來收起清單：清單出現後視窗會重新置中、欄位跟著位移，放開滑鼠時的 click 目標常常已經不是欄位，用 click 判斷會把剛出現的清單又收掉
 document.addEventListener('pointerdown',e=>{const b=document.getElementById('placeSugg');if(b&&!b.hidden&&!e.target.closest('#placeWrap'))b.hidden=true});
+const toMin=x=>{const [h,m]=x.split(':').map(Number);return h*60+m};
+const fromMin=n=>{n=((n%1440)+1440)%1440;return `${pad(Math.floor(n/60))}:${pad(n%60)}`};
+function timeHint(f){ // 表單上即時說明這筆會是全天、還是幾點到幾點
+  const box=$('#timeHint'),btn=$('#timeClear');if(!f||!box)return;
+  const d=f.elements.date.value,ed=f.elements.endDate.value,st=f.elements.time.value.slice(0,5),en=f.elements.endTime.value.slice(0,5),multi=YMD.test(d)&&YMD.test(ed)&&ed>d;
+  const dur=n=>n<60?`${n} 分鐘`:`${Math.floor(n/60)} 小時${n%60?` ${n%60} 分`:''}`;let t='';
+  if(!HHMM.test(st))t=en?'有結束時間，但還沒填開始時間':`沒填開始時間＝全天${multi?`，共 ${daysBetween(d,ed)+1} 天`:''}`;
+  else if(multi)t=`${fmtDate(d)} ${st} 到 ${fmtDate(ed)} ${HHMM.test(en)?en:plusHour(st)} 一整段`;
+  else if(!HHMM.test(en))t=`沒填結束時間＝一小時（到${toMin(st)+60>=1440?'隔天 ':' '}${fromMin(toMin(st)+60)}）`;
+  else{const n=toMin(en)-toMin(st);t=`${st} 到${n<=0?'隔天 ':' '}${en}，${dur(n<=0?n+1440:n)}`}
+  box.textContent=t;if(btn)btn.hidden=!HHMM.test(st);
+}
+function taskTimeChanged(el){ // 填了開始時間，結束時間自動帶一小時後；之後改開始時間，結束時間跟著移（長度不變）；清掉開始時間＝全天
+  const f=el.form,en=f.elements.endTime,nv=el.value.slice(0,5),prev=el.dataset.prev||'',d=f.elements.date.value,ed=f.elements.endDate.value,multi=YMD.test(d)&&YMD.test(ed)&&ed>d;
+  if(!HHMM.test(nv)){if(en.value){el.dataset.keep=en.value;en.value=''}} // 先記著，可能只是在鍵盤上改到一半
+  else{
+    if(!en.value&&el.dataset.keep)en.value=el.dataset.keep;delete el.dataset.keep;
+    if(!multi){
+      if(!en.value)en.value=fromMin(toMin(nv)+60);
+      else if(!el.dataset.pin&&HHMM.test(prev)&&HHMM.test(en.value.slice(0,5)))en.value=fromMin(toMin(en.value.slice(0,5))+toMin(nv)-toMin(prev));
+    }
+    el.dataset.prev=nv;
+  }
+  timeHint(f);
+}
 function taskForm(t,clientId){
   t=t||{};const cid=t.clientId||clientId||'';
   const sib=t.id?seriesTasks(t.seriesId):[],inSeries=sib.length>1;
   const clients=live('clients').sort((a,b)=>a.name.localeCompare(b.name,'zh-Hant'));
   const inner=`<div class="fgrid">
-    <label class="f w"><span class="l">事項 *</span><input type="text" name="title" required value="${esc(t.title||'')}" placeholder="例如：14:00 和陳先生在公司談建議書"></label>
+    <label class="f w"><span class="l">事項 *</span><input type="text" name="title" required value="${esc(t.title||'')}" placeholder="例如：和陳先生在公司談建議書（時間填在下面）"></label>
     <label class="f"><span class="l">日期</span><input type="date" name="date" required max="9999-12-31" data-act="taskDate" data-prev="${esc(t.date||today())}" value="${esc(t.date||today())}"></label>
-    <label class="f"><span class="l">結束日期（跨好幾天才填）</span><input type="date" name="endDate" max="9999-12-31" value="${esc(isMulti(t)?taskLast(t):'')}" title="例如三天的教育訓練、出國旅遊：日期填第一天，這裡填最後一天。只有一天就留空"></label>
-    <label class="f"><span class="l">開始時間（選填）</span><input type="time" name="time" value="${esc(t.time||'')}"></label>
-    <label class="f"><span class="l">結束時間（選填）</span><input type="time" name="endTime" value="${esc(t.endTime||'')}" title="沒填就當作一小時"></label>
+    <label class="f"><span class="l">結束日期（跨好幾天才填）</span><input type="date" name="endDate" max="9999-12-31" data-act="taskHint" value="${esc(isMulti(t)?taskLast(t):'')}" title="例如三天的教育訓練、出國旅遊：日期填第一天，這裡填最後一天。只有一天就留空"></label>
+    <label class="f"><span class="l">開始時間（不填＝全天）</span><input type="time" name="time" data-act="taskTime" data-prev="${esc(t.time||'')}" value="${esc(t.time||'')}"></label>
+    <label class="f"><span class="l">結束時間（不填＝一小時）</span><input type="time" name="endTime" data-act="taskHint" value="${esc(t.endTime||'')}"></label>
+    <div class="w timehint small muted"><span id="timeHint"></span><button type="button" class="btn s ghost" id="timeClear" data-act="taskAllDay" hidden>改成全天</button></div>
     <label class="f"><span class="l">類型</span><select name="type">${opt(['待辦','行程'],t.type||(t.time?'行程':'待辦'))}</select></label>
     <label class="f"><span class="l">相關客戶</span><select name="clientId"><option value="">（無）</option>${clients.map(c=>`<option value="${c.id}" ${c.id===cid?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
     <div class="f"><span class="l">顏色</span><div class="row" style="gap:10px;padding:4px 0">${CATS.map(([k,col])=>`<label class="swatch" style="background:${col}" title="${esc(catLabel(k))}"><input type="radio" name="cat" value="${k}" ${(t.cat||(cid?'r':'y'))===k?'checked':''}></label>`).join('')}</div></div>
@@ -2070,6 +2208,8 @@ function taskForm(t,clientId){
   </div>`;
   modal(t.id?'編輯行程 / 待辦':'新增行程 / 待辦',inner,o=>{
     // 這幾項檢查要在寫入任何一筆之前做完（下面會先寫同系列的其他筆）
+    o.time=(o.time||'').slice(0,5);o.endTime=(o.endTime||'').slice(0,5); // 有些手機的時間會帶秒數，統一成 時:分
+    if(!o.time&&o.endTime){alert('有填結束時間，但沒有填開始時間。\n\n要有時間的行程：請補上開始時間。\n要全天的行程：把結束時間也清空。');return}
     if(!YMD.test(o.date)||!parseDate(o.date)){alert('日期的格式不對，請重新選一次。');return}
     if(o.endDate&&(!YMD.test(o.endDate)||!parseDate(o.endDate))){alert('結束日期的格式不對，請重新選一次。');return}
     if(o.endDate&&o.endDate<o.date){alert('結束日期不能比開始的日期早。請改結束日期；只有一天的行程把它清空就好。');return}
@@ -2079,7 +2219,7 @@ function taskForm(t,clientId){
       :repKey==='d'?'跨好幾天的行程不能再設成「每天」重複（每一筆會互相重疊）。\n\n要連續好幾天算一筆：「重複」選「不重複」，只填結束日期就好。\n要每天各排一筆、排到某一天：把結束日期清空，那一天填在「重複到哪一天」。'
       :`這筆行程一次有 ${span+1} 天，比「${REP_LABEL[repKey]}」的間隔還長，排出來會互相重疊。請縮短天數，或改用間隔比較長的重複方式。`);return}
     if(span>92&&!confirm(`這筆行程從 ${fmtDate(o.date)} 到 ${endDate.slice(0,4)}/${fmtDate(endDate)}，一共 ${span+1} 天。確定沒有選錯日期嗎？`))return;
-    const base={title:o.title,time:o.time,endTime:o.time?o.endTime:'',type:o.type,clientId:o.clientId,place:(o.place||'').trim(),note:o.note,cat:o.cat||'y'};
+    const base={title:o.title,time:o.time,endTime:!o.time?'':(o.endTime||(span?'':fromMin(toMin(o.time)+60))),type:o.type,clientId:o.clientId,place:(o.place||'').trim(),note:o.note,cat:o.cat||'y'};
     const me=Object.assign({},t,base,{id:t.id||uid(),date:o.date,endDate,done:!!t.done}); // endDate 一定要寫（清空時寫空字串），不然舊值會留著
     let msg='已儲存';
     if(inSeries&&o.scope&&o.scope!=='one'){ // 同系列一起改；日期有動就整批平移同樣天數
@@ -2093,7 +2233,8 @@ function taskForm(t,clientId){
     }
     put('tasks',me);
     closeModal();render();toast(msg);
-  },t.id?`<button type="button" class="btn d" data-act="delTask" data-id="${t.id}">刪除</button>`:'');
+  },t.id?`<button type="button" class="btn d" data-act="delTask" data-id="${t.id}">刪除</button>`:'',{kind:'task',id:t.id||'',clientId:cid});
+  timeHint($('#mform'));
 }
 function changePassForm(){
   modal('更改密碼',`<label class="f"><span class="l">新密碼（至少 6 碼）</span><input type="password" name="p1" required minlength="6"></label><label class="f"><span class="l">再輸入一次</span><input type="password" name="p2" required></label><p class="small muted">更改後，其他裝置匯入新的同步檔時會要求輸入新密碼一次。</p>`,async o=>{
@@ -2121,7 +2262,7 @@ document.addEventListener('click',async e=>{
   if(el.tagName==='A')e.preventDefault();
   switch(act){
     case 'nav':ui.view=el.dataset.v;if(ui.view!=='clients'){ui.clientId=null;ui.select=false}if(ui.view!=='lists')ui.listId=null;render();window.scrollTo(0,0);break;
-    case 'quickAdd':if(ui.view==='schedule')taskForm(ui.schedView==='cal'&&ui.calDay?{date:ui.calDay}:null);else if(ui.view==='lists'&&ui.listId)pickClientsModal(ui.listId);else if(ui.view==='lists')listForm();else if(ui.view==='clients'&&ui.clientId)logForm(ui.clientId);else clientForm();break;
+    case 'quickAdd':if(ui.view==='schedule')taskForm(ui.schedView==='cal'&&ui.calDay?{date:ui.calDay}:null);else if(ui.view==='lists'&&ui.listId)pickClientsModal(ui.listId);else if(ui.view==='lists')listForm();else if(ui.view==='clients'&&ui.clientId)logForm(ui.clientId);else if(ui.view==='clients')clientForm();else taskForm(null);break; // 今日、設定頁的＋是新增行程；客戶清單頁才是新增客戶
     case 'addClient':clientForm();break;
     case 'editClient':clientForm(C(id));break;
     case 'delClient':if(confirm(`確定刪除「${C(id).name}」？相關紀錄、待辦、保單與附件也會一併刪除。`)){del('clients',id);for(const l of clientLogs(id))del('logs',l.id);for(const t of clientTasks(id))del('tasks',t.id);for(const p of clientPolicies(id))del('policies',p.id);for(const f of clientFiles(id))removeFile(f.id);ui.clientId=null;render();toast('已刪除')}break;
@@ -2143,7 +2284,8 @@ document.addEventListener('click',async e=>{
     case 'delTask':{const x=S.tasks[id];if(!x)break;const sib=seriesTasks(x.seriesId);const scEl=document.querySelector('#mform [name=scope]');const sc=sib.length>1&&scEl?scEl.value:'one';
       const tg=sc==='one'?[x]:sib.filter(y=>sc==='all'||y.date>=x.date);
       if(confirm(tg.length>1?`刪除這個重複行程的 ${tg.length} 筆（${sc==='all'?'整個系列':'這一筆和之後的'}）？\n刪錯了可以到「行程」最下面的最近刪除復原。`:'刪除這筆待辦？')){for(const y of tg)del('tasks',y.id);closeModal();render();if(tg.length>1)toast(`已刪除 ${tg.length} 筆`)}break}
-    case 'closeModal':closeModal();break;
+    case 'closeModal':requestClose();break;
+    case 'taskAllDay':{const f=$('#mform');if(!f||!f.elements.time)break;const tm=f.elements.time;tm.value='';f.elements.endTime.value='';tm.dataset.prev='';delete tm.dataset.keep;delete tm.dataset.pin;timeHint(f);break}
     case 'toggleSelect':ui.select=!ui.select;if(!ui.select)ui.selected=new Set();ui.clientId=null;render();break;
     case 'selRow':if(ui.selected.has(id))ui.selected.delete(id);else ui.selected.add(id);render();break;
     case 'selAll':for(const c of filteredClients())ui.selected.add(c.id);render();break;
@@ -2230,7 +2372,12 @@ document.addEventListener('change',e=>{
     case 'taskDate':{const en=el.form&&el.form.elements.endDate,prev=el.dataset.prev,nv=el.value;
       if(!YMD.test(nv)||nv<'1900-01-01'||!parseDate(nv))break; // 年份還在打（0002、0020、0202…）或被清空：還不是完整的日期，結束日期和 data-prev 都先不動
       if(en&&en.value&&YMD.test(en.value)&&YMD.test(prev||'')&&parseDate(prev)&&parseDate(en.value)&&en.value>prev){const r=shiftDate(en.value,daysBetween(prev,nv));if(YMD.test(r))en.value=r}
-      el.dataset.prev=nv;break}
+      el.dataset.prev=nv;timeHint(el.form);break}
+    case 'taskTime':taskTimeChanged(el);break;
+    case 'taskHint':{const f=el.form,tm=f.elements.time,en=f.elements.endTime,st=tm.value.slice(0,5);
+      if(el===en){if(en.value&&!st)tm.dataset.pin='1';else delete tm.dataset.pin} // 先填結束、後填開始：自己填的結束不要跟著移
+      else if(HHMM.test(st)&&toMin(st)>=1380&&el.value>f.elements.date.value&&en.value.slice(0,5)===fromMin(toMin(st)+60))en.value=''; // 23 點後開始、自動帶的結束會變成最後一天凌晨：改成多天時清掉，照「沒填」的規則
+      timeHint(f);break}
     case 'setSales':{const c=C(id);const won=el.value==='成交'&&c.salesStage!=='成交';if(won)c.closedAt=Date.now();c.salesStage=el.value;const thanked=won&&thankReferrer(c);put('clients',c);render();if(thanked)toast('已排一筆感謝介紹人的待辦');break}
     case 'setRecruit':{const c=C(id);if(el.value==='已報到'&&c.recruitStage!=='已報到')c.recruitedAt=Date.now();c.recruitStage=el.value;put('clients',c);render();break}
     case 'setRecruitActive':{const c=C(id);c.recruitActive=el.checked;if(el.checked&&(!c.recruitStage||c.recruitStage==='未啟動'))c.recruitStage='聊過意願';put('clients',c);render();break}
@@ -2255,7 +2402,7 @@ document.addEventListener('input',e=>{if(e.target.dataset.act==='search'){ui.q=e
 document.addEventListener('submit',e=>{
   if(e.target.dataset.act==='saveRules'){e.preventDefault();const fd=new FormData(e.target);setSettings({owner:fd.get('owner').trim(),staleDays:+fd.get('staleDays')||30,birthdayDays:+fd.get('birthdayDays')||0,anniversaryDays:+fd.get('anniversaryDays')||0,recruitDays:+fd.get('recruitDays')||3,catLabels:{r:(fd.get('cat_r')||'').trim()||CAT_DEFAULT_LABELS.r,y:(fd.get('cat_y')||'').trim()||CAT_DEFAULT_LABELS.y,g:(fd.get('cat_g')||'').trim()||CAT_DEFAULT_LABELS.g}});render();toast('規則已儲存')}
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing&&($('#modal')||$('#ask')))requestClose()}); // 輸入法選字中按 Esc 不算
 
 /* ========= 啟動、鎖定、初始設定 ========= */
 function screen(html){$('#app').innerHTML=`<div class="center"><div class="card">${html}</div></div>`}
@@ -2284,7 +2431,7 @@ function renderUnlock(blob){
   <label class="chk"><input type="checkbox" name="remember">在這台裝置記住密碼</label><button class="btn p" style="width:100%;justify-content:center">解鎖</button><p id="ulErr" class="small" style="color:var(--bad)"></p></form>
   <p class="small muted" style="margin-top:14px;text-align:center">忘記密碼？<a href="#" id="ulReset">清除這台裝置的資料，重新開始</a></p>`);
   $('#ulReset').addEventListener('click',async e=>{e.preventDefault();if(!confirm('這會刪除這台裝置上的資料（雲端硬碟裡的同步檔不受影響，之後可以再匯入）。確定要重新開始嗎？'))return;
-    try{await kvDel('blob');await kvDel('handle');await kvDel('topicHandle')}catch{}await attWipe();localStorage.removeItem('ss.pass');location.reload()});
+    try{await kvDel('blob');await kvDel('handle');await kvDel('topicHandle');await kvDel('draft')}catch{}await attWipe();localStorage.removeItem('ss.pass');location.reload()});
   $('#ul').addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(e.target);const p=fd.get('p');
     try{S=await decryptObj(blob,p);PASS=p;if(fd.get('remember'))localStorage.setItem('ss.pass',p);start()}catch{$('#ulErr').textContent='密碼錯誤'}});
 }
@@ -2294,12 +2441,13 @@ async function start(){
   render();
   if(localStorage.getItem('ss.authJust')==='1'){try{localStorage.removeItem('ss.authJust')}catch{}toast('Google 連線成功，之後開啟程式會自動續期')}
   if(FH){
-    if(await hasPerm(false)){await pullFile(true)}
+    if(await hasPerm(false)){try{await pullFile(true)}catch(e){console.warn('同步檔',e)}}
     else{const main=document.querySelector('main');if(main)main.insertAdjacentHTML('afterbegin',`<div class="banner">🔗 同步檔「${esc(FH.name)}」需要重新授權才能自動同步。<button class="btn s p" data-act="grantPerm">按一下允許</button></div>`)}
   }
   refreshTopic(false);
   if(MODE==='google'){cloudSync();setTimeout(()=>checkVersion(true),3000)}
   setTimeout(attCleanup,8000);
+  offerDraft();
 }
 async function boot(){
   applyTheme();consumeAuthHash();
